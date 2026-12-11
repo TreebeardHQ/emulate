@@ -27,7 +27,6 @@ import type {
   GitHubTree,
   GitHubApp,
 } from "./entities.js";
-import type { WebhookDispatcher } from "@emulators/core";
 import type { GitHubStore } from "./store.js";
 
 export function generateNodeId(type: string, id: number): string {
