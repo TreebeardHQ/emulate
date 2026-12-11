@@ -263,7 +263,7 @@ describe("subscription reset and terminal state", () => {
     seedFromConfig(store, base, {
       customers: [{ id: "cus_acme" }],
       products: [{ name: "Starter" }],
-      prices: [{ id: "price_starter", product_name: "Starter", currency: "usd", unit_amount: 10000 }],
+      prices: [{ id: "price_starter", product_name: "Starter", currency: "usd", unit_amount: 10000, recurring: { interval: "month" } }],
     });
     const second = await checkout(app, { "Idempotency-Key": "reset-acme" });
     expect(second.id).not.toBe(first.id);

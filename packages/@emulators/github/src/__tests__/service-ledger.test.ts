@@ -9,7 +9,7 @@ const service = (appPrivateKey = "app_private_fixture") => createGitHubService({
     tokens: { "ghp_fixture_token": { login: "fixture-user", scopes: ["repo", "admin:repo_hook"] } },
     repos: [{ owner: "fixture-user", name: "project" }],
     apps: [{ app_id: 42, slug: "review-bot", name: "Review Bot", private_key: appPrivateKey, webhook_secret: "app_webhook_fixture" }],
-    oauth_apps: [{ client_id: "fixture-client", client_secret: "oauth_secret_fixture", name: "Fixture OAuth", redirect_uris: [] }],
+    oauth_apps: [{ client_id: "fixture-client", client_secret: "oauth_secret_fixture", name: "Fixture OAuth", redirect_uris: ["https://example.test/callback"] }],
   },
 });
 

@@ -110,13 +110,7 @@ function parseHookConfig(raw: unknown, existing?: GitHubWebhook["config"]): GitH
   return { url, content_type, secret, insecure_ssl };
 }
 
-function formatHookDelivery(
-  webhooks: WebhookDispatcher,
-  d: WebhookDelivery,
-  baseUrl: string,
-  pathPrefix: string,
-  hookId: number,
-) {
+function formatHookDelivery(d: WebhookDelivery, baseUrl: string, pathPrefix: string, hookId: number) {
   return {
     id: d.id,
     guid: d.delivery_id,
@@ -333,7 +327,7 @@ export function webhooksRoutes({ app, store, webhooks, baseUrl }: RouteContext):
     list = list.slice(start, start + per_page);
 
     const pp = pathPrefixForWebhook(wh, `${owner}/${repoName}`);
-    return c.json(list.map((d) => formatHookDelivery(webhooks, d, baseUrl, pp, wh.id)));
+    return c.json(list.map((d) => formatHookDelivery(d, baseUrl, pp, wh.id)));
   });
 
   app.get("/repos/:owner/:repo/hooks/:hook_id/deliveries/:delivery_id", (c) => {
@@ -353,7 +347,7 @@ export function webhooksRoutes({ app, store, webhooks, baseUrl }: RouteContext):
     if (!d) throw notFoundResponse();
 
     const pp = pathPrefixForWebhook(wh, `${owner}/${repoName}`);
-    return c.json(formatHookDelivery(webhooks, d, baseUrl, pp, wh.id));
+    return c.json(formatHookDelivery(d, baseUrl, pp, wh.id));
   });
 
   app.post("/repos/:owner/:repo/hooks/:hook_id/deliveries/:delivery_id/attempts", async (c) => {

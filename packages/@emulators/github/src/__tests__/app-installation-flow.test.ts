@@ -111,7 +111,7 @@ describe("GitHub App installation flow", () => {
     const callback = await app.request(`${base}/login/oauth/callback`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ login: "bob", redirect_uri: setupUrl }),
+      body: new URLSearchParams({ login: "bob", client_id: "Iv1.acme", redirect_uri: setupUrl }),
     });
     const code = new URL(callback.headers.get("location") ?? "").searchParams.get("code") ?? "";
     const installations = await app.request(`${base}/user/installations`, {
