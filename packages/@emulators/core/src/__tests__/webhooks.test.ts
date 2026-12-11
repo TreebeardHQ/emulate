@@ -183,6 +183,22 @@ describe("WebhookDispatcher", () => {
       expect(mockFetch.mock.calls.map((c) => c[0])).toEqual(["https://hooks.example/1", "https://hooks.example/2"]);
     });
 
+    it("gives repeated identical events distinct identities and different payloads different identities", async () => {
+      const dispatcher = new WebhookDispatcher();
+      const subscription = dispatcher.register({
+        url: "https://hooks.example/distinct",
+        events: ["issues"],
+        active: true,
+        owner: "acme",
+        repo: "project",
+      });
+      await dispatcher.dispatch("issues", "opened", { n: 1 }, "acme", "project");
+      await dispatcher.dispatch("issues", "opened", { n: 1 }, "acme", "project");
+      await dispatcher.dispatch("issues", "opened", { n: 2 }, "acme", "project");
+      const ids = dispatcher.getDeliveries(subscription.id).map((delivery) => delivery.delivery_id);
+      expect(new Set(ids).size).toBe(3);
+    });
+
     it("assigns the same delivery identity to the same fixture event in a fresh dispatcher", async () => {
       const payload = { action: "synchronize", pull_request: { number: 1, head: { sha: "abc" } } };
       const ids: string[] = [];

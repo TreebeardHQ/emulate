@@ -23,3 +23,15 @@ export async function rename(): Promise<never> {
 export async function unlink(): Promise<never> {
   throw unsupported("fs/promises.unlink");
 }
+
+export async function mkdtemp(): Promise<never> {
+  throw unsupported("fs/promises.mkdtemp");
+}
+
+export async function rm(): Promise<never> {
+  throw unsupported("fs/promises.rm");
+}
+
+export async function writeFile(): Promise<never> {
+  throw unsupported("fs/promises.writeFile");
+}

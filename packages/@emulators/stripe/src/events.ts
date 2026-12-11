@@ -31,12 +31,13 @@ export function formatStripeEvent(
   options: {
     pendingWebhooks?: number;
     previousAttributes?: Record<string, unknown>;
+    apiVersion?: string;
   } = {},
 ): StripeEventPayload {
   const event: StripeEventPayload = {
     id: stripeId("evt"),
     object: "event",
-    api_version: STRIPE_API_VERSION,
+    api_version: options.apiVersion ?? STRIPE_API_VERSION,
     created: Math.floor(Date.now() / 1000),
     data: { object },
     livemode: false,
@@ -62,6 +63,7 @@ export async function dispatchStripeEvent(
 ): Promise<StripeEventPayload> {
   const event = formatStripeEvent(type, object, {
     pendingWebhooks: pendingWebhooks(webhooks, type),
+    apiVersion: store.getData<string>("stripe.api_version"),
     previousAttributes: options.previousAttributes,
   });
   getStripeStore(store).events.insert({

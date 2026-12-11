@@ -29,6 +29,8 @@ export * from "./entities.js";
 export interface StripeSeedConfig {
   port?: number;
   strict_scopes?: boolean;
+  /** Stripe API version stamped on events, as a real account stamps its own. Defaults to the version the Stripe skill tells SDK clients to send. */
+  api_version?: string;
   /** Secret keys accepted in strict mode, in addition to the top-level `tokens` config. The next and nuxt adapters
    * don't read top-level `tokens`, so strict mode there accepts only these. */
   api_keys?: string[];
@@ -93,6 +95,10 @@ export function seedFromConfig(
 
   if (config.strict_scopes !== undefined) {
     store.setData("stripe.strict_scopes", config.strict_scopes);
+  }
+
+  if (config.api_version !== undefined) {
+    store.setData("stripe.api_version", config.api_version);
   }
 
   if (config.api_keys) {

@@ -4,6 +4,7 @@ const withMDX = createGeistdocs();
 
 const browserShims = {
   buffer: "buffer",
+  child_process: "child_process",
   "next/dist/compiled/buffer": "buffer",
   crypto: "crypto",
   "dns/promises": "dns-promises",
@@ -12,9 +13,11 @@ const browserShims = {
   http: "http",
   https: "https",
   net: "net",
+  os: "os",
   path: "path",
   stream: "stream",
   url: "url",
+  util: "util",
   vm: "vm",
   zlib: "zlib",
 };

@@ -5,3 +5,9 @@ export const Readable = {
     throw unsupported("stream.Readable.toWeb");
   },
 };
+
+export class Writable {
+  constructor() {
+    throw unsupported("stream.Writable");
+  }
+}

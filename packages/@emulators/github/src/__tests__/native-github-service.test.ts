@@ -381,7 +381,7 @@ describe("native GitHub service", () => {
 
       const pending = await postReview(reviewsUrl, { body: "A pending review" });
       expect(pending.status).toBe(200);
-      const pendingReview: { id: number } = await pending.json();
+      const pendingReview = (await pending.json()) as { id: number };
       const editedPending = await putReview(pendingReview.id, "Updated pending review");
       expect(editedPending.status).toBe(200);
       expect(await editedPending.json()).toMatchObject({

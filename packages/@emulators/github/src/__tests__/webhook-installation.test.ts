@@ -562,66 +562,91 @@ describe("webhook installation enrichment", () => {
     expect(((await detailResponse.json()) as { guid: string }).guid).toBe(deliveries[0]!.guid);
   });
 
-  it("keeps delivery GUIDs globally unique across instances and resets while matching the stored guid", async () => {
+  // Delivery GUIDs are deterministic by design: a GUID is derived from the hook, event, action, payload and the
+  // delivery's position in the stream, so replaying the same fixture events into a fresh emulator yields the same
+  // identities (reproducible runs), while distinct deliveries inside one emulator never share a GUID.
+  it("derives delivery GUIDs from the event stream: distinct within an instance, identical when the stream is replayed", async () => {
     const guidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-    const hookUrl = (suffix: string) => `https://hooks.example/unique-guid-${suffix}`;
+    const hookUrl = "https://hooks.example/deterministic-guid";
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
 
-    async function createHook(app: ReturnType<typeof createTestApp>["app"], url: string) {
+    async function createHook(app: ReturnType<typeof createTestApp>["app"]) {
       const response = await app.request(`${base}/repos/octocat/hello-world/hooks`, {
         method: "POST",
         headers: { ...authHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "web", events: ["issues"], config: { url } }),
+        body: JSON.stringify({ name: "web", events: ["issues"], config: { url: hookUrl } }),
       });
       expect(response.status).toBe(201);
       return ((await response.json()) as { id: number }).id;
     }
 
-    async function deliver(app: ReturnType<typeof createTestApp>["app"], hookId: number, url: string) {
+    // Opens the same issue twice and returns each delivery's header GUID and its stored guid.
+    async function openIssuesTwice(app: ReturnType<typeof createTestApp>["app"], hookId: number) {
       mockFetch.mockClear();
-      await app.request(`${base}/repos/octocat/hello-world/issues`, {
-        method: "POST",
-        headers: { ...authHeaders(), "Content-Type": "application/json" },
-        body: JSON.stringify({ title: "Unique GUID" }),
-      });
-
-      const deliveryCall = mockFetch.mock.calls.find((c) => c[0] === url);
-      expect(deliveryCall).toBeDefined();
-      const headerGuid = ((deliveryCall![1] as RequestInit).headers as Record<string, string>)["X-GitHub-Delivery"];
-
+      for (let i = 0; i < 2; i++) {
+        await app.request(`${base}/repos/octocat/hello-world/issues`, {
+          method: "POST",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ title: "Same title" }),
+        });
+      }
+      const headerGuids = mockFetch.mock.calls
+        .filter((c) => c[0] === hookUrl)
+        .map((c) => ((c[1] as RequestInit).headers as Record<string, string>)["X-GitHub-Delivery"]);
       const listResponse = await app.request(`${base}/repos/octocat/hello-world/hooks/${hookId}/deliveries`, {
         headers: authHeaders(),
       });
-      expect(listResponse.status).toBe(200);
       const deliveries = (await listResponse.json()) as Array<{ id: number; guid: string }>;
-      expect(deliveries).toHaveLength(1);
-      return { headerGuid, storedGuid: deliveries[0]!.guid };
+      const storedGuids = deliveries.sort((a, b) => a.id - b.id).map((d) => d.guid);
+      return { headerGuids, storedGuids };
     }
 
-    const first = createTestApp();
-    const firstHook = await createHook(first.app, hookUrl("first"));
-    const firstDelivery = await deliver(first.app, firstHook, hookUrl("first"));
+    try {
+      const first = createTestApp();
+      const firstRun = await openIssuesTwice(first.app, await createHook(first.app));
 
-    // A second, independent emulator instance starts its own delivery ids at 1.
-    const second = createTestApp();
-    const secondHook = await createHook(second.app, hookUrl("second"));
-    const secondDelivery = await deliver(second.app, secondHook, hookUrl("second"));
+      // Each delivery's header and stored guid agree, and two deliveries never share a GUID in one instance.
+      expect(firstRun.headerGuids).toHaveLength(2);
+      for (const guid of firstRun.headerGuids) expect(guid).toMatch(guidPattern);
+      expect(firstRun.storedGuids).toEqual(firstRun.headerGuids);
+      expect(new Set(firstRun.headerGuids).size).toBe(2);
 
-    // A reset clears deliveries and restarts delivery ids while keeping the same dispatcher.
-    first.store.reset();
-    first.webhooks.clear();
-    seedFromConfig(first.store, base, {
-      users: [{ login: "octocat" }],
-      repos: [{ owner: "octocat", name: "hello-world" }],
-    });
-    const resetHook = await createHook(first.app, hookUrl("reset"));
-    const resetDelivery = await deliver(first.app, resetHook, hookUrl("reset"));
+      // A second instance receiving the identical stream reproduces the identical GUIDs.
+      const second = createTestApp();
+      const secondRun = await openIssuesTwice(second.app, await createHook(second.app));
+      expect(secondRun.headerGuids).toEqual(firstRun.headerGuids);
 
-    for (const { headerGuid, storedGuid } of [firstDelivery, secondDelivery, resetDelivery]) {
-      expect(headerGuid).toMatch(guidPattern);
-      expect(storedGuid).toBe(headerGuid);
+      // So does the same instance after a reset.
+      first.store.reset();
+      first.webhooks.clear();
+      githubPlugin.seed?.(first.store, base);
+      seedFromConfig(first.store, base, {
+        users: [{ login: "octocat" }],
+        repos: [{ owner: "octocat", name: "hello-world" }],
+      });
+      const resetRun = await openIssuesTwice(first.app, await createHook(first.app));
+      expect(resetRun.headerGuids).toEqual(firstRun.headerGuids);
+
+      // A different payload yields a different GUID at the same position in the stream.
+      const third = createTestApp();
+      const thirdHook = await createHook(third.app);
+      mockFetch.mockClear();
+      await third.app.request(`${base}/repos/octocat/hello-world/issues`, {
+        method: "POST",
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Different title" }),
+      });
+      const differentGuid = ((mockFetch.mock.calls.find((c) => c[0] === hookUrl)![1] as RequestInit).headers as Record<
+        string,
+        string
+      >)["X-GitHub-Delivery"];
+      expect(thirdHook).toBeGreaterThan(0);
+      expect(differentGuid).toMatch(guidPattern);
+      expect(differentGuid).not.toBe(firstRun.headerGuids[0]);
+    } finally {
+      vi.useRealTimers();
     }
-    const guids = [firstDelivery.headerGuid, secondDelivery.headerGuid, resetDelivery.headerGuid];
-    expect(new Set(guids).size).toBe(3);
   });
 });
 

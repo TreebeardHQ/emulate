@@ -2,6 +2,13 @@ import { describe, it, expect } from "vitest";
 import { Hono, Store, WebhookDispatcher, type AppEnv } from "@emulators/core";
 import { stripePlugin, seedFromConfig } from "../index.js";
 
+// The test inspects arbitrary Stripe response bodies, so the body type is deliberately loose here.
+declare global {
+  interface Response {
+    json(): Promise<any>;
+  }
+}
+
 const base = "http://localhost:14000/stripe";
 function setup() {
   const app = new Hono<AppEnv>();
@@ -9,6 +16,7 @@ function setup() {
   const webhooks = new WebhookDispatcher();
   stripePlugin.register(app, store, webhooks, base);
   seedFromConfig(store, base, {
+    api_version: "2026-08-26.dahlia",
     customers: [{ id: "cus_acme" }],
     products: [{ name: "Starter" }],
     prices: [
@@ -160,7 +168,12 @@ describe("subscription events", () => {
       ]);
       expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
       for (const [i, event] of events.entries()) {
-        expect(event).toMatchObject({ object: "event", livemode: false, data: { object: { customer: "cus_acme" } } });
+        expect(event).toMatchObject({
+          object: "event",
+          api_version: "2026-08-26.dahlia",
+          livemode: false,
+          data: { object: { customer: "cus_acme" } },
+        });
         const { raw, signature } = captured[i];
         const timestamp = signature.split(",")[0].slice(2);
         const { createHmac } = await import("node:crypto");
