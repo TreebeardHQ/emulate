@@ -42,7 +42,7 @@ function createTestApp(seedConfig?: Parameters<typeof seedFromConfig>[2]) {
 function createAppJwt(appId: string, privateKey: string): string {
   const nowSeconds = Math.floor(Date.now() / 1000);
   const header = { alg: "RS256", typ: "JWT" };
-  const payload = { iat: nowSeconds - 60, exp: nowSeconds + 9 * 60, iss: appId };
+  const payload = { iat: nowSeconds - 60, exp: nowSeconds + 10 * 60, iss: appId };
   const unsigned = `${base64UrlJson(header)}.${base64UrlJson(payload)}`;
   return `${unsigned}.${sign("RSA-SHA256", Buffer.from(unsigned), privateKey).toString("base64url")}`;
 }
@@ -232,7 +232,7 @@ describe("webhook installation enrichment", () => {
     expect(body.installation.node_id).toBeTruthy();
     expect(headers["Content-Type"]).toBe("application/json");
     expect(headers["X-GitHub-Event"]).toBe("issues");
-    expect(headers["X-GitHub-Delivery"]).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(headers["X-GitHub-Delivery"]).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
   });
 
   it("does not include installation when no app is installed", async () => {
@@ -303,7 +303,8 @@ describe("webhook installation enrichment", () => {
     expect(body.installation).toBeUndefined();
   });
 
-  it("includes installation in pull_request webhook on merge", async () => {
+  it("signs pull request lifecycle and issue comment webhooks with their PR identity", async () => {
+    const secret = "test-pull-request-webhook-secret";
     const { app, webhooks } = createTestApp({
       users: [{ login: "octocat" }],
       repos: [{ owner: "octocat", name: "hello-world" }],
@@ -313,7 +314,7 @@ describe("webhook installation enrichment", () => {
           slug: "pr-app",
           name: "PR App",
           private_key: "fake-key",
-          events: ["pull_request"],
+          events: ["pull_request", "issue_comment"],
           installations: [
             {
               installation_id: 1,
@@ -327,10 +328,11 @@ describe("webhook installation enrichment", () => {
 
     webhooks.register({
       url: "https://hooks.example/receiver",
-      events: ["pull_request"],
+      events: ["pull_request", "issue_comment"],
       active: true,
       owner: "octocat",
       repo: "hello-world",
+      secret,
     });
 
     const createRes = await app.request(`${base}/repos/octocat/hello-world/pulls`, {
@@ -339,10 +341,87 @@ describe("webhook installation enrichment", () => {
       body: JSON.stringify({ title: "feat: test", head: "feature", base: "main" }),
     });
     expect(createRes.status).toBe(201);
+    const prData = (await createRes.json()) as { number: number };
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
 
+    const signedDelivery = (
+      event: "pull_request" | "issue_comment",
+    ): { pull_request?: { merged_at?: unknown } } => {
+      const [, init] = mockFetch.mock.calls[0]!;
+      const rawBody = (init as RequestInit).body as string;
+      const headers = (init as RequestInit).headers as Record<string, string>;
+      expect(headers["X-GitHub-Event"]).toBe(event);
+      expect(headers["X-Hub-Signature-256"]).toBe(
+        `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`,
+      );
+      return JSON.parse(rawBody);
+    };
+    const expectPullRequestDelivery = (action: "opened" | "closed", merged: boolean) =>
+      expect(signedDelivery("pull_request")).toMatchObject({
+        action,
+        number: prData.number,
+        pull_request: { number: prData.number, merged },
+        installation: { id: 1 },
+      });
+    expectPullRequestDelivery("opened", false);
+
+    const repoPath = `${base}/repos/octocat/hello-world`;
+    const requestHeaders = { ...authHeaders(), "Content-Type": "application/json" };
+    const createComment = (number: number) =>
+      app.request(`${repoPath}/issues/${number}/comments`, {
+        method: "POST",
+        headers: requestHeaders,
+        body: JSON.stringify({ body: "Please check this change" }),
+      });
+    const pullRequestLink = {
+      url: `${repoPath}/pulls/${prData.number}`,
+      html_url: `${base}/octocat/hello-world/pull/${prData.number}`,
+      diff_url: `${base}/octocat/hello-world/pull/${prData.number}.diff`,
+      patch_url: `${base}/octocat/hello-world/pull/${prData.number}.patch`,
+      merged_at: null,
+    };
+    mockFetch.mockClear();
+    const commentRes = await createComment(prData.number);
+    expect(commentRes.status).toBe(201);
+    const comment = (await commentRes.json()) as { id: number };
+    const expectPullComment = async (action: "created" | "edited" | "deleted") => {
+      await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+      expect(signedDelivery("issue_comment")).toMatchObject({
+        action,
+        issue: { number: prData.number, pull_request: pullRequestLink },
+        comment: { id: comment.id },
+        installation: { id: 1 },
+      });
+      mockFetch.mockClear();
+    };
+    await expectPullComment("created");
+
+    const commentPath = `${repoPath}/issues/comments/${comment.id}`;
+    const edited = await app.request(commentPath, {
+      method: "PATCH",
+      headers: requestHeaders,
+      body: JSON.stringify({ body: "Please also check the tests" }),
+    });
+    expect(edited.status).toBe(200);
+    await expectPullComment("edited");
+    const deleted = await app.request(commentPath, { method: "DELETE", headers: requestHeaders });
+    expect(deleted.status).toBe(204);
+    await expectPullComment("deleted");
+
+    const issueRes = await app.request(`${repoPath}/issues`, {
+      method: "POST",
+      headers: requestHeaders,
+      body: JSON.stringify({ title: "An ordinary issue" }),
+    });
+    expect(issueRes.status).toBe(201);
+    const issue = (await issueRes.json()) as { number: number };
+    expect((await createComment(issue.number)).status).toBe(201);
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    const issueDelivery = signedDelivery("issue_comment");
+    expect(issueDelivery).toMatchObject({ action: "created", issue: { number: issue.number } });
+    expect(issueDelivery).not.toHaveProperty("issue.pull_request");
     mockFetch.mockClear();
 
-    const prData = (await createRes.json()) as { number: number };
     const mergeRes = await app.request(`${base}/repos/octocat/hello-world/pulls/${prData.number}/merge`, {
       method: "PUT",
       headers: { ...authHeaders(), "Content-Type": "application/json" },
@@ -350,13 +429,16 @@ describe("webhook installation enrichment", () => {
     });
     expect(mergeRes.status).toBe(200);
 
-    expect(mockFetch).toHaveBeenCalled();
-    const [, init] = mockFetch.mock.calls[0]!;
-    const body = JSON.parse((init as RequestInit).body as string);
-    expect(body.action).toBe("closed");
-    expect(body.pull_request.merged).toBe(true);
-    expect(body.installation).toBeDefined();
-    expect(body.installation.id).toBe(1);
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expectPullRequestDelivery("closed", true);
+    const mergedAt = signedDelivery("pull_request").pull_request?.merged_at;
+    expect(typeof mergedAt).toBe("string");
+    mockFetch.mockClear();
+    expect((await createComment(prData.number)).status).toBe(201);
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(1));
+    expect(signedDelivery("issue_comment")).toMatchObject({
+      issue: { number: prData.number, pull_request: { ...pullRequestLink, merged_at: mergedAt } },
+    });
   });
 
   it("respects selected repository_selection", async () => {
@@ -854,7 +936,7 @@ describe("GitHub App installation token flow", () => {
     expect(gh.commits.findBy("repo_id", fork.id)).toHaveLength(commitCount);
   });
 
-  it("accepts a valid App JWT and mints an installation token", async () => {
+  it("mints an installation token with a ten-minute App JWT backdated by one minute", async () => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const privateKeyPem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
     const { app } = createTestApp({
@@ -983,7 +1065,7 @@ describe("GitHub App installation token flow", () => {
             headers: { Authorization: `Bearer ${minted.token}` },
           })
         ).status,
-      ).toBe(200);
+      ).toBe(401);
     } finally {
       vi.useRealTimers();
     }

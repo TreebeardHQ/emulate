@@ -33,6 +33,7 @@ import type {
   GitHubVariable,
   GitHubCheckRun,
   GitHubCheckSuite,
+  GitHubCommitStatus,
   GitHubOAuthApp,
   GitHubApp,
   GitHubAppInstallation,
@@ -74,6 +75,7 @@ export interface GitHubStore {
   variables: Collection<GitHubVariable>;
   checkRuns: Collection<GitHubCheckRun>;
   checkSuites: Collection<GitHubCheckSuite>;
+  commitStatuses: Collection<GitHubCommitStatus>;
   oauthApps: Collection<GitHubOAuthApp>;
   apps: Collection<GitHubApp>;
   appInstallations: Collection<GitHubAppInstallation>;
@@ -116,6 +118,7 @@ export function getGitHubStore(store: Store): GitHubStore {
     variables: store.collection<GitHubVariable>("github.variables", ["repo_id", "org_id", "name"]),
     checkRuns: store.collection<GitHubCheckRun>("github.check_runs", ["repo_id", "head_sha"]),
     checkSuites: store.collection<GitHubCheckSuite>("github.check_suites", ["repo_id", "head_sha"]),
+    commitStatuses: store.collection<GitHubCommitStatus>("github.commit_statuses", ["repo_id", "sha"]),
     oauthApps: store.collection<GitHubOAuthApp>("github.oauth_apps", ["client_id"]),
     apps: store.collection<GitHubApp>("github.apps", ["slug"]),
     appInstallations: store.collection<GitHubAppInstallation>("github.app_installations", [

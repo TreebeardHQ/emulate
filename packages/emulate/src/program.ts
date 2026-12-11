@@ -64,6 +64,16 @@ GitHub API coverage:
   Includes repository contents, raw downloads, raw media negotiation for file Contents and README responses,
   commit history, commit details, ref comparisons, organization membership seeding with member/admin roles,
   and Checks list-by-ref endpoints for branch and tag refs containing slashes.
+  The native GitHub service imports pinned bundles and serves authenticated smart HTTP clone, fetch, and push.
+  Pushes update REST Git projections and open pull request heads before dispatching synchronization webhooks.
+  Native REST Git reads use the imported repository; Git object and ref writes through REST return 501.
+  Review support includes native diff anchors, statuses, branch protection reads, and a focused merge-gate GraphQL query.
+  Creating a pending or submitted pull request review returns HTTP 200.
+  Native review creation uses RIGHT for an omitted inline comment side and validates the diff anchor.
+  Self-submitted approvals and change requests return distinct GitHub 422 messages. Authors can submit COMMENT.
+  Review updates edit the summary body in place for pending and submitted reviews.
+  Pull request conversation comments include issue.pull_request in issue_comment webhooks.
+  Check run responses include output.annotations_url, which links to the annotations endpoint.
   Check-run lists paginate with page/per_page (default 30, maximum 100) and Link headers.
   Ref lists filter before pagination; total_count includes all filtered runs.
   Checks retain the authenticated installation's App in API responses and webhooks.

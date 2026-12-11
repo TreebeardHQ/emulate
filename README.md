@@ -976,12 +976,22 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - Commit comments: full CRUD on `/repos/:owner/:repo/commits/:sha/comments`
 - Repo-wide listings for each type
 
+The `issue_comment` webhook includes `issue.pull_request` for pull request conversation comments. Use that object to link to the pull request.
+
 ### Reviews
 - `GET /repos/:owner/:repo/pulls/:number/reviews` - list
 - `POST /repos/:owner/:repo/pulls/:number/reviews` - create (with inline comments)
 - `GET/PUT /repos/:owner/:repo/pulls/:number/reviews/:id` - get/update
 - `POST /repos/:owner/:repo/pulls/:number/reviews/:id/events` - submit
 - `PUT /repos/:owner/:repo/pulls/:number/reviews/:id/dismissals` - dismiss
+
+Creating a pending or submitted review returns HTTP 200.
+
+When creating a review on a native Git repository, inline comments with a line and no `side` use the right side of the diff. The emulator validates the anchor against the selected commit.
+
+Authors can post `COMMENT` reviews on their own pull requests. An `APPROVE` or `REQUEST_CHANGES` self-review returns HTTP 422 with the corresponding GitHub refusal message.
+
+Use `PUT /repos/:owner/:repo/pulls/:number/reviews/:id` to edit the summary of a pending or submitted review in place.
 
 ### Labels & Milestones
 - Labels: full CRUD, add/remove from issues, replace all
@@ -1030,6 +1040,8 @@ Every endpoint below is fully stateful. Creates, updates, and deletes persist in
 - Check runs: create, update, get, annotations, rerequest, list by ref/suite. Ref based lookups accept branch and tag refs containing slashes.
 - Check suites: create, get, preferences, rerequest, list by ref. Ref based lookups accept branch and tag refs containing slashes.
 - Automatic suite status rollup from check run results
+
+Check run responses include `output.annotations_url`, which links to the annotations endpoint.
 
 Check-run lists by ref and suite support `page` and `per_page` (default 30, maximum 100) with pagination `Link` headers. Ref lists apply `check_name`, `status`, and `filter` before pagination; `total_count` reports the full filtered count.
 

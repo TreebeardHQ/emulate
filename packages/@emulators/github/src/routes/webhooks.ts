@@ -3,7 +3,7 @@ import { ApiError, forbidden, parseJsonBody, parsePagination, setLinkHeader, una
 import { getGitHubStore } from "../store.js";
 import type { GitHubStore } from "../store.js";
 import type { GitHubOrg, GitHubRepo, GitHubUser, GitHubWebhook } from "../entities.js";
-import { formatRepo, formatUser, formatWebhook, lookupRepo, webhookDeliveryGuid } from "../helpers.js";
+import { formatRepo, formatUser, formatWebhook, lookupRepo } from "../helpers.js";
 import {
   assertAuthenticatedActor,
   assertRepoAdmin,
@@ -119,7 +119,7 @@ function formatHookDelivery(
 ) {
   return {
     id: d.id,
-    guid: webhookDeliveryGuid(webhooks, d.id),
+    guid: d.delivery_id,
     delivered_at: d.delivered_at,
     redelivery: false,
     duration: d.duration,
@@ -354,6 +354,24 @@ export function webhooksRoutes({ app, store, webhooks, baseUrl }: RouteContext):
 
     const pp = pathPrefixForWebhook(wh, `${owner}/${repoName}`);
     return c.json(formatHookDelivery(webhooks, d, baseUrl, pp, wh.id));
+  });
+
+  app.post("/repos/:owner/:repo/hooks/:hook_id/deliveries/:delivery_id/attempts", async (c) => {
+    const owner = c.req.param("owner")!;
+    const repoName = c.req.param("repo")!;
+    const hookId = Number(c.req.param("hook_id"));
+    const deliveryId = Number(c.req.param("delivery_id"));
+    const repo = lookupRepo(gh, owner, repoName);
+    if (!repo) throw notFoundResponse();
+    assertRepoAdmin(gh, c.get("authUser"), repo);
+    if (!Number.isFinite(hookId) || !Number.isFinite(deliveryId)) throw notFoundResponse();
+    const wh = findRepoHook(gh, repo.id, hookId);
+    if (!wh) throw notFoundResponse();
+    if (!webhooks.getDeliveries(wh.id).some((delivery) => delivery.id === deliveryId)) throw notFoundResponse();
+    const delivery = await webhooks.redeliver(deliveryId);
+    if (!delivery) throw notFoundResponse();
+    const pp = pathPrefixForWebhook(wh, `${owner}/${repoName}`);
+    return c.json(formatHookDelivery(delivery, baseUrl, pp, wh.id), 202);
   });
 
   // --- Organization webhooks ---

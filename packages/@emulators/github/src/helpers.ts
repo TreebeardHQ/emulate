@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "crypto";
+import { randomBytes } from "crypto";
 import type {
   GitHubUser,
   GitHubOrg,
@@ -36,44 +36,6 @@ export function generateNodeId(type: string, id: number): string {
 
 export function generateSha(): string {
   return randomBytes(20).toString("hex");
-}
-
-// Delivery ids restart at 1 for every dispatcher and again after a reset, so a GUID derived from the id alone
-// repeats across emulator instances and resets. Each delivery instead gets one random UUID, tracked per dispatcher
-// so the X-GitHub-Delivery header and the deliveries API guid stay identical while instances and resets diverge.
-const deliveryGuids = new WeakMap<WebhookDispatcher, Map<number, string>>();
-
-function deliveryGuidsFor(webhooks: WebhookDispatcher): Map<number, string> {
-  let guids = deliveryGuids.get(webhooks);
-  if (!guids) {
-    guids = new Map();
-    deliveryGuids.set(webhooks, guids);
-  }
-  return guids;
-}
-
-// Called once per delivery while its headers are built. A fresh UUID also covers reused ids after a dispatcher
-// reset, and a redelivery is a new delivery record that gets its own GUID just as GitHub does.
-export function createWebhookDeliveryGuid(webhooks: WebhookDispatcher, deliveryId: number): string {
-  const guids = deliveryGuidsFor(webhooks);
-  const guid = randomUUID();
-  guids.set(deliveryId, guid);
-  // The dispatcher keeps only the most recent 1000 deliveries, so older GUIDs are unreachable. Bound the map too.
-  if (guids.size > 1000) {
-    for (const id of guids.keys()) {
-      if (guids.size <= 1000) break;
-      guids.delete(id);
-    }
-  }
-  return guid;
-}
-
-export function webhookDeliveryGuid(webhooks: WebhookDispatcher, deliveryId: number): string {
-  const guids = deliveryGuidsFor(webhooks);
-  const existing = guids.get(deliveryId);
-  if (existing) return existing;
-  // Deliveries always record their GUID while sending, so this only covers a delivery that never reached headers.
-  return createWebhookDeliveryGuid(webhooks, deliveryId);
 }
 
 export function timestamp(): string {
@@ -373,11 +335,24 @@ export function formatRepo(repo: GitHubRepo, store: GitHubStore, baseUrl: string
   };
 }
 
+function pullRequestUrls(repo: GitHubRepo, number: number, baseUrl: string) {
+  const htmlUrl = `${baseUrl}/${repo.full_name}/pull/${number}`;
+  return {
+    url: `${baseUrl}/repos/${repo.full_name}/pulls/${number}`,
+    html_url: htmlUrl,
+    diff_url: `${htmlUrl}.diff`,
+    patch_url: `${htmlUrl}.patch`,
+  };
+}
+
 export function formatIssue(issue: GitHubIssue, store: GitHubStore, baseUrl: string) {
   const repo = store.repos.get(issue.repo_id);
   if (!repo) return null;
   const user = store.users.get(issue.user_id);
   const repoUrl = `${baseUrl}/repos/${repo.full_name}`;
+  const pullRequest = issue.is_pull_request
+    ? store.pullRequests.findBy("repo_id", repo.id).find((pr) => pr.number === issue.number)
+    : undefined;
 
   const labels = issue.label_ids
     .map((id) => store.labels.get(id))
@@ -422,6 +397,12 @@ export function formatIssue(issue: GitHubIssue, store: GitHubStore, baseUrl: str
     timeline_url: `${repoUrl}/issues/${issue.number}/timeline`,
     performed_via_github_app: null,
     author_association: computeAuthorAssociation(store, issue.user_id, issue.repo_id),
+    ...(pullRequest && {
+      pull_request: {
+        ...pullRequestUrls(repo, pullRequest.number, baseUrl),
+        merged_at: pullRequest.merged_at,
+      },
+    }),
   };
 }
 
@@ -430,6 +411,7 @@ export function formatPullRequest(pr: GitHubPullRequest, store: GitHubStore, bas
   if (!repo) return null;
   const user = store.users.get(pr.user_id);
   const repoUrl = `${baseUrl}/repos/${repo.full_name}`;
+  const { url, html_url, diff_url, patch_url } = pullRequestUrls(repo, pr.number, baseUrl);
   const headRepo = store.repos.get(pr.head_repo_id);
   const baseRepo = store.repos.get(pr.base_repo_id);
 
@@ -457,12 +439,12 @@ export function formatPullRequest(pr: GitHubPullRequest, store: GitHubStore, bas
   const mergedBy = pr.merged_by_id ? store.users.get(pr.merged_by_id) : null;
 
   return {
-    url: `${repoUrl}/pulls/${pr.number}`,
+    url,
     id: pr.id,
     node_id: pr.node_id,
-    html_url: `${baseUrl}/${repo.full_name}/pull/${pr.number}`,
-    diff_url: `${baseUrl}/${repo.full_name}/pull/${pr.number}.diff`,
-    patch_url: `${baseUrl}/${repo.full_name}/pull/${pr.number}.patch`,
+    html_url,
+    diff_url,
+    patch_url,
     issue_url: `${repoUrl}/issues/${pr.number}`,
     number: pr.number,
     state: pr.state,

@@ -341,6 +341,23 @@ curl http://localhost:4001/repos/octocat/hello-world/commits/main
 curl http://localhost:4001/repos/octocat/hello-world/compare/v1.0.0...main
 ```
 
+### Native Git service
+
+`createGitHubService()` uses native Git as the canonical object and ref store. Import a pinned bundle for a seeded repository before using its Git routes. `importFixture(repoFullName, bundleBytes, pins)` verifies the pinned base commit and refs, then publishes only those refs. A bundle may contain other objects, but clients cannot discover refs outside the pin map. Install Git on the host that runs the service.
+
+```typescript
+const service = createGitHubService({ seed })
+await service.importFixture('my-org/org-repo', bundleBytes, {
+  baseSha: '0123456789abcdef0123456789abcdef01234567',
+  refs: {
+    'refs/heads/main': '0123456789abcdef0123456789abcdef01234567',
+    'refs/heads/review': '89abcdef0123456789abcdef0123456789abcdef',
+  },
+})
+```
+
+Smart HTTP supports authenticated clone, fetch, and push at `/<owner>/<repo>.git`. A successful push updates branch, commit, tree, contents, and open pull request projections before returning, then dispatches push and pull request synchronize webhooks. REST reads for refs, trees, blobs, contents, commit history and diffs, and pull request files and commits read those same Git objects. REST writes to Git objects or refs return `501`; use smart HTTP push to keep Git and REST state coherent. Native Git endpoints return `503` until the bundle is imported. This service also supports commit statuses, branch protection reads, the merge-gate GraphQL query, and line-anchored pull request reviews and replies. Its GraphQL support implements that merge-gate query shape rather than general GitHub GraphQL.
+
 ### Issues
 
 ```bash
@@ -402,6 +419,8 @@ curl http://localhost:4001/repos/octocat/hello-world/pulls/comments
 curl http://localhost:4001/repos/octocat/hello-world/comments
 ```
 
+Use `issue.pull_request` in `issue_comment` payloads to identify pull request conversation comments.
+
 ### Reviews
 
 ```bash
@@ -412,6 +431,14 @@ curl -X POST http://localhost:4001/repos/octocat/hello-world/pulls/1/reviews \
   -H "Content-Type: application/json" \
   -d '{"event": "APPROVE", "body": "LGTM"}'
 ```
+
+Expect HTTP 200 when review creation succeeds, including when you omit `event` to create a pending review.
+
+For inline comments submitted with a native Git review, omit `side` to use `RIGHT`, or specify `LEFT` for a deleted line. Use a path and line from the selected commit's diff.
+
+Use `COMMENT` to submit a review on a pull request you authored. Self-submitted `APPROVE` and `REQUEST_CHANGES` return HTTP 422 with distinct GitHub refusal messages.
+
+To change the summary of a pending or submitted review, send `body` with `PUT /repos/:owner/:repo/pulls/:number/reviews/:id`.
 
 ### Labels & Milestones
 
@@ -580,6 +607,8 @@ curl -X POST http://localhost:4001/repos/octocat/hello-world/check-runs \
 # Check runs: list for suite, annotations. Ref based lookups accept branch and tag refs containing slashes.
 # Automatic suite status rollup from check run results
 ```
+
+Check run responses include `output.annotations_url`, which links to the annotations endpoint.
 
 Check-run lists by ref and suite support `page` and `per_page` (default 30, maximum 100) with pagination `Link` headers. Ref lists apply `check_name`, `status`, and `filter` before pagination; `total_count` reports the full filtered count.
 

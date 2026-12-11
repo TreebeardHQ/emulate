@@ -1,7 +1,10 @@
 import { randomBytes } from "crypto";
-import type { RouteContext, AuthApp } from "@emulators/core";
+import type { RouteContext, AuthApp, AuthUser } from "@emulators/core";
+import { parsePagination, setLinkHeader } from "@emulators/core";
 import { getGitHubStore } from "../store.js";
+import { isOrgMember } from "../route-helpers.js";
 import { formatApp } from "../helpers.js";
+import { getInstallationTokenExpiries, getTokenToAppId } from "../tokens.js";
 
 export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): void {
   const gh = getGitHubStore(store);
@@ -58,6 +61,38 @@ export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     return c.json(installations.map((inst) => formatInstallation(inst, ghApp, baseUrl)));
   });
 
+  // Installations the signed-in user can access: on their own account or on an org they belong to.
+  // A token from an App installation sees only that App's installations, as on GitHub.
+  app.get("/user/installations", (c) => {
+    const authUser = c.get("authUser") as AuthUser | undefined;
+    if (authUser?.installation) {
+      return c.json(
+        { message: "Resource not accessible by integration", documentation_url: "https://docs.github.com/rest" },
+        403,
+      );
+    }
+    const user = authUser ? gh.users.findOneBy("login", authUser.login) : undefined;
+    if (!user) {
+      return c.json({ message: "Requires authentication", documentation_url: "https://docs.github.com/rest" }, 401);
+    }
+
+    const tokenAppId = getTokenToAppId(store).get(String(c.get("authToken") ?? ""));
+    const accessible = gh.appInstallations
+      .all()
+      .filter((inst) => tokenAppId === undefined || inst.app_id === tokenAppId)
+      .filter((inst) =>
+        inst.account_type === "User" ? inst.account_id === user.id : isOrgMember(gh, user.id, inst.account_id),
+      );
+    const { page, per_page } = parsePagination(c);
+    setLinkHeader(c, accessible.length, page, per_page);
+    return c.json({
+      total_count: accessible.length,
+      installations: accessible
+        .slice((page - 1) * per_page, page * per_page)
+        .map((inst) => formatInstallation(inst, gh.apps.all().find((a) => a.app_id === inst.app_id), baseUrl)),
+    });
+  });
+
   app.get("/app/installations/:installation_id", (c) => {
     const authApp = requireApp(c);
     if (!authApp) {
@@ -104,28 +139,33 @@ export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
       return c.json({ message: "Not Found", documentation_url: "https://docs.github.com/rest" }, 404);
     }
 
-    let requestedPermissions = inst.permissions;
+    let requestedPermissions = { ...inst.permissions };
     let requestedRepoIds = inst.repository_ids;
     let tokenRepositorySelection = inst.repository_selection;
 
     try {
-      const body = (await c.req.json()) as Record<string, unknown>;
-      if (body.permissions && typeof body.permissions === "object") {
-        const requested = body.permissions as Record<string, unknown>;
+      const bodyText = await c.req.text();
+      const body = bodyText.trim() ? JSON.parse(bodyText) as unknown : {};
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return c.json({ message: "Invalid request body" }, 422);
+      }
+      const bodyRecord = body as Record<string, unknown>;
+      if (bodyRecord.permissions && typeof bodyRecord.permissions === "object") {
+        const requested = bodyRecord.permissions as Record<string, unknown>;
         requestedPermissions = Object.fromEntries(
           Object.entries(requested).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
         );
       }
 
-      if (body.repositories !== undefined && body.repository_ids !== undefined) {
+      if (bodyRecord.repositories !== undefined && bodyRecord.repository_ids !== undefined) {
         return c.json({ message: "Only one of repositories or repository_ids may be specified." }, 422);
       }
 
-      if (body.repositories !== undefined) {
+      if (bodyRecord.repositories !== undefined) {
         if (
-          !Array.isArray(body.repositories) ||
-          body.repositories.length > 500 ||
-          body.repositories.some((name) => typeof name !== "string")
+          !Array.isArray(bodyRecord.repositories) ||
+          bodyRecord.repositories.length > 500 ||
+          bodyRecord.repositories.some((name) => typeof name !== "string")
         ) {
           return c.json({ message: "The repositories field must contain up to 500 repository names." }, 422);
         }
@@ -134,7 +174,7 @@ export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
           .all()
           .filter((repo) => repo.owner_id === inst.account_id && repo.owner_type === inst.account_type);
         const resolvedIds: number[] = [];
-        for (const name of body.repositories as string[]) {
+        for (const name of bodyRecord.repositories as string[]) {
           const repo = accountRepos.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
           if (!repo) {
             return c.json({ message: "The repositories requested are not accessible to this installation." }, 422);
@@ -145,19 +185,19 @@ export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
         tokenRepositorySelection = "selected";
       }
 
-      if (body.repository_ids !== undefined) {
+      if (bodyRecord.repository_ids !== undefined) {
         if (
-          !Array.isArray(body.repository_ids) ||
-          body.repository_ids.length > 500 ||
-          body.repository_ids.some((id) => typeof id !== "number")
+          !Array.isArray(bodyRecord.repository_ids) ||
+          bodyRecord.repository_ids.length > 500 ||
+          bodyRecord.repository_ids.some((id) => typeof id !== "number")
         ) {
           return c.json({ message: "The repository_ids field must contain up to 500 repository IDs." }, 422);
         }
-        requestedRepoIds = [...new Set(body.repository_ids as number[])];
+        requestedRepoIds = [...new Set(bodyRecord.repository_ids as number[])];
         tokenRepositorySelection = "selected";
       }
     } catch {
-      // No body or invalid JSON, use installation defaults
+      return c.json({ message: "Invalid request body" }, 422);
     }
 
     const permissionRank = (permission: string | undefined) =>
@@ -182,6 +222,7 @@ export function appsRoutes({ app, store, baseUrl, tokenMap }: RouteContext): voi
     const token = "ghs_" + randomBytes(20).toString("base64url");
     const issuedAt = new Date().toISOString();
     const expiresAt = new Date(Date.parse(issuedAt) + 60 * 60 * 1000).toISOString();
+    getInstallationTokenExpiries(store).set(token, Date.parse(expiresAt));
 
     getGitHubStore(store).installationTokenMetadata.insert({
       app_id: authApp.appId,
