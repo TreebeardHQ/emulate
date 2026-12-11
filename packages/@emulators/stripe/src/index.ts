@@ -18,6 +18,8 @@ import { chargeRoutes } from "./routes/charges.js";
 import { productRoutes } from "./routes/products.js";
 import { priceRoutes } from "./routes/prices.js";
 import { checkoutSessionRoutes } from "./routes/checkout-sessions.js";
+import { billingPortalRoutes } from "./routes/billing-portal.js";
+import { subscriptionRoutes } from "./routes/subscriptions.js";
 import { customerSessionRoutes } from "./routes/customer-sessions.js";
 import { eventRoutes } from "./routes/events.js";
 
@@ -46,6 +48,7 @@ export interface StripeSeedConfig {
     product_name: string;
     currency: string;
     unit_amount: number;
+    recurring?: { interval: "month" | "year" };
   }>;
   webhooks?: Array<{
     url: string;
@@ -129,7 +132,8 @@ export function seedFromConfig(
           product_id: product.stripe_id,
           currency: pr.currency.toLowerCase(),
           unit_amount: pr.unit_amount,
-          type: "one_time",
+          type: pr.recurring ? "recurring" : "one_time",
+          recurring: pr.recurring ? { interval: pr.recurring.interval, interval_count: 1 } : null,
           active: true,
           metadata: {},
         });
@@ -184,6 +188,8 @@ export const stripePlugin: ServicePlugin = {
     checkoutSessionRoutes(ctx);
     customerSessionRoutes(ctx);
     eventRoutes(ctx);
+    subscriptionRoutes(ctx);
+    billingPortalRoutes(ctx);
   },
   seed(store: Store, baseUrl: string): void {
     seedDefaults(store, baseUrl);

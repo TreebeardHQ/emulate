@@ -1,12 +1,25 @@
-import type { RouteContext } from "@emulators/core";
+import type { Entity, RouteContext } from "@emulators/core";
 import { renderCardPage, renderCheckoutPage, escapeHtml, escapeAttr } from "@emulators/core";
 import type { CheckoutLineItem } from "@emulators/core";
 import { getStripeStore } from "../store.js";
-import { stripeId, toUnixTimestamp, parseStripeBody, stripeError, stripeList } from "../helpers.js";
+import { stripeId, toUnixTimestamp, parseStripeBody, stripeError, stripeList, stripeRequestKey } from "../helpers.js";
 import { dispatchStripeEvent } from "../events.js";
+import { completeSubscription } from "../subscriptions.js";
 import type { StripeCheckoutSession } from "../entities.js";
 
 const SERVICE_LABEL = "Stripe";
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, item]) => [key, canonical(item)]),
+    );
+  }
+  return value;
+}
 
 function formatSession(s: StripeCheckoutSession, baseUrl: string) {
   return {
@@ -16,6 +29,7 @@ function formatSession(s: StripeCheckoutSession, baseUrl: string) {
     status: s.status,
     payment_status: s.payment_status,
     customer: s.customer_id,
+    subscription: s.subscription_id ?? null,
     success_url: s.success_url,
     cancel_url: s.cancel_url,
     metadata: s.metadata,
@@ -28,8 +42,30 @@ function formatSession(s: StripeCheckoutSession, baseUrl: string) {
 export function checkoutSessionRoutes({ app, store, webhooks, baseUrl }: RouteContext): void {
   const ss = getStripeStore(store);
 
+  interface CheckoutReplay extends Entity {
+    scope: string;
+    params: string;
+    response: ReturnType<typeof formatSession>;
+  }
+  const replays = store.collection<CheckoutReplay>("stripe.checkout_replays", ["scope"]);
+
   app.post("/v1/checkout/sessions", async (c) => {
     const body = await parseStripeBody(c);
+    const key = c.req.header("Idempotency-Key");
+    const scope = JSON.stringify([stripeRequestKey(c.req.header("Authorization")), key]);
+    const params = JSON.stringify(canonical(body));
+    const replay = key ? replays.findOneBy("scope", scope) : undefined;
+    if (replay) {
+      if (replay.params !== params)
+        return stripeError(
+          c,
+          400,
+          "invalid_request_error",
+          "Idempotency-Key was reused with different parameters.",
+          "idempotency_key_in_use",
+        );
+      return c.json(replay.response);
+    }
     if (!body.mode)
       return stripeError(c, 400, "invalid_request_error", "Missing required param: mode.", undefined, "mode");
 
@@ -71,13 +107,24 @@ export function checkoutSessionRoutes({ app, store, webhooks, baseUrl }: RouteCo
             `line_items[${i}][price]`,
           );
         }
-        if (!ss.prices.findOneBy("stripe_id", li.price)) {
+        const price = ss.prices.findOneBy("stripe_id", li.price);
+        if (!price) {
           return stripeError(
             c,
             400,
             "invalid_request_error",
             `No such price: '${li.price}'`,
             "resource_missing",
+            `line_items[${i}][price]`,
+          );
+        }
+        if (body.mode === "subscription" && !price.recurring) {
+          return stripeError(
+            c,
+            400,
+            "invalid_request_error",
+            `The price specified is not a recurring price: '${li.price}'. Subscription mode requires recurring prices.`,
+            undefined,
             `line_items[${i}][price]`,
           );
         }
@@ -96,6 +143,9 @@ export function checkoutSessionRoutes({ app, store, webhooks, baseUrl }: RouteCo
       }
     }
 
+    if (body.mode === "subscription" && (!body.customer || lineItems.length === 0)) {
+      return stripeError(c, 400, "invalid_request_error", "Subscription Checkout requires a customer and line_items.");
+    }
     const session = ss.checkoutSessions.insert({
       stripe_id: stripeId("cs"),
       mode: body.mode as StripeCheckoutSession["mode"],
@@ -105,9 +155,13 @@ export function checkoutSessionRoutes({ app, store, webhooks, baseUrl }: RouteCo
       success_url: (body.success_url as string) ?? null,
       cancel_url: (body.cancel_url as string) ?? null,
       line_items: lineItems,
+      subscription_metadata:
+        (body.subscription_data as { metadata?: Record<string, string> } | undefined)?.metadata ?? {},
       metadata: (body.metadata as Record<string, string>) ?? {},
     });
-    return c.json(formatSession(session, baseUrl), 200);
+    const response = formatSession(session, baseUrl);
+    if (key) replays.insert({ scope, params, response });
+    return c.json(response, 200);
   });
 
   app.get("/v1/checkout/sessions/:id", (c) => {
@@ -221,7 +275,16 @@ export function checkoutSessionRoutes({ app, store, webhooks, baseUrl }: RouteCo
       return c.redirect("/checkout/" + c.req.param("id"));
     }
 
-    const updated = ss.checkoutSessions.update(session.id, { status: "complete", payment_status: "paid" })!;
+    ss.checkoutSessions.update(session.id, { status: "complete", payment_status: "paid" });
+    const subscription =
+      session.mode === "subscription"
+        ? await completeSubscription({ app, store, webhooks, baseUrl }, session)
+        : undefined;
+    const updated = ss.checkoutSessions.update(session.id, {
+      status: "complete",
+      payment_status: "paid",
+      ...(subscription ? { subscription_id: subscription.stripe_id } : {}),
+    })!;
 
     await dispatchStripeEvent(webhooks, store, "checkout.session.completed", formatSession(updated, baseUrl));
 
